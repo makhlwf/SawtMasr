@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
         pendingAction.value = actionOf(intent)
         val settings = Settings(this)
         Scheduler.schedule(this, settings)
+        UpdateScheduler.schedule(this, settings)
         setContent {
             var themeMode by remember { mutableStateOf(settings.themeMode) }
             SawtMasrTheme(themeMode) {
@@ -114,6 +115,7 @@ class MainActivity : ComponentActivity() {
     private fun actionOf(intent: Intent?): String = when (intent?.action) {
         "com.sawtmasr.action.GENERATE" -> "generate"
         "com.sawtmasr.action.SETTINGS" -> "settings"
+        "com.sawtmasr.action.UPDATES" -> "updates"
         else -> intent?.getStringExtra("action") ?: ""
     }
 }
@@ -142,7 +144,7 @@ private fun greeting(): String {
 }
 
 enum class ChunkAudioState { NotStarted, Generating, Ready, Failed }
-enum class Screen { Home, Settings, History, Onboarding }
+enum class Screen { Home, News, NewsDetail, Settings, History, Onboarding }
 
 @Composable
 fun App(initialAction: String = "", onThemeChange: (String) -> Unit = {}) {
@@ -172,6 +174,13 @@ fun App(initialAction: String = "", onThemeChange: (String) -> Unit = {}) {
     var durationMs by remember { mutableLongStateOf(0) }
     var historyRefresh by remember { mutableIntStateOf(0) }
     val chunkStates = remember { mutableStateListOf<ChunkAudioState>() }
+    var newsStory by remember { mutableStateOf<Story?>(null) }
+    var summaryText by remember { mutableStateOf("") }
+    var summaryBusy by remember { mutableStateOf(false) }
+    var summaryStatus by remember { mutableStateOf("") }
+    var summaryError by remember { mutableStateOf("") }
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var settingsInitialPage by remember { mutableStateOf("root") }
     val chunkErrors = remember { mutableStateListOf<String>() }
     val preloadJobs = remember { mutableMapOf<Int, Deferred<File>>() }
     var controller by remember { mutableStateOf<MediaController?>(null) }
@@ -567,7 +576,79 @@ fun App(initialAction: String = "", onThemeChange: (String) -> Unit = {}) {
     SideEffect { PlaybackService.onChunkCommand = { next -> if (next) nextChunk() else prevChunk() } }
     LaunchedEffect(initialAction) {
         if (initialAction == "generate" && settings.onboarded) { screen = Screen.Home; generate() }
-        if (initialAction == "settings") screen = Screen.Settings
+        if (initialAction == "settings") { settingsInitialPage = "root"; screen = Screen.Settings }
+        if (initialAction == "updates") { settingsInitialPage = "updates"; screen = Screen.Settings }
+    }
+
+    fun openStory(story: Story) {
+        newsStory = story
+        summaryText = NewsRepository.cachedSummary(ctx, story.link)
+        summaryStatus = ""; summaryError = ""; summaryBusy = false
+        screen = Screen.NewsDetail
+        announce("فتحنا خبر: ${story.title}")
+    }
+
+    fun shareStory(story: Story) {
+        val text = buildString {
+            append(story.title)
+            if (story.description.isNotBlank()) { append("\n\n"); append(story.description) }
+            if (story.link.isNotBlank()) { append("\n\n"); append(story.link) }
+        }
+        ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }, "شارك الخبر"))
+    }
+
+    fun listenToSummary(story: Story) {
+        if (summaryBusy) return
+        if (settings.apiKey.isBlank()) {
+            summaryError = "محتاج مفتاح Gemini في الإعدادات عشان ألخص الخبر بصوت."
+            announce(summaryError)
+            return
+        }
+        summaryBusy = true; summaryError = ""
+        scope.launch {
+            try {
+                var text = summaryText
+                if (text.isBlank()) {
+                    summaryStatus = "بنلخص الخبر…"
+                    text = withContext(Dispatchers.IO) {
+                        Gemini.summarizeStory(settings.apiKey, settings.summarizerModel, story, settings.dialect)
+                    }
+                    summaryText = text
+                    NewsRepository.saveSummary(ctx, story.link, text)
+                }
+                summaryStatus = "بنجهز الصوت…"
+                val key = MessageDigest.getInstance("SHA-256")
+                    .digest("story|${settings.ttsModel}|${settings.voice}|${settings.style}|$text".toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+                val file = File(File(ctx.cacheDir, "audio").apply { mkdirs() }, "s-$key.wav")
+                if (!file.exists() || file.length() == 0L) {
+                    val audio = withContext(Dispatchers.IO) {
+                        Gemini.synthesize(settings.apiKey, settings.ttsModel, settings.voice, settings.style, text)
+                    }
+                    withContext(Dispatchers.IO) { file.writeBytes(audio) }
+                }
+                val c = controller ?: throw IllegalStateException("المشغّل لسه بيجهز، حاول تاني.")
+                c.setMediaItem(chunkMediaItem(file, Chunk(story.title, story.source, text, story.link), -1))
+                c.prepare(); c.play()
+                summaryStatus = "بيتذاع دلوقتي: ملخص ${story.title}"
+                playing = true
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                summaryError = "مشكلة في ملخص الخبر: ${e.message}"
+                summaryStatus = ""
+            } finally { summaryBusy = false }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!settings.autoUpdate) return@LaunchedEffect
+        if (System.currentTimeMillis() - settings.lastUpdateCheck < 12L * 3600 * 1000) return@LaunchedEffect
+        val info = withContext(Dispatchers.IO) { Updater.checkForUpdate(ctx) }
+        settings.lastUpdateCheck = System.currentTimeMillis()
+        availableUpdate = info
     }
 
     when (screen) {
@@ -575,7 +656,9 @@ fun App(initialAction: String = "", onThemeChange: (String) -> Unit = {}) {
             onDone = { settings.onboarded = true; screen = Screen.Home },
             announce = { announce(it) })
         Screen.Settings -> SettingsScreen(settings, onThemeChange,
+            initialPage = settingsInitialPage,
             onBack = {
+                settingsInitialPage = "root"
                 screen = Screen.Home; refreshChunkStates()
                 if (chunks.isNotEmpty() && settings.apiKey.isNotBlank()) {
                     if (current < 0) { preload(0); preload(1) } else preloadWindow(current)
@@ -583,6 +666,28 @@ fun App(initialAction: String = "", onThemeChange: (String) -> Unit = {}) {
             },
             onOpenOnboarding = { screen = Screen.Onboarding },
             onPreviewVoice = { voice -> previewVoice(ctx, settings, controller, voice, scope, ::announce) })
+        Screen.News -> NewsFeedScreen(settings,
+            onBack = { screen = Screen.Home },
+            onOpen = { openStory(it) },
+            onListen = { listenToSummary(it) },
+            onAnnounce = { announce(it) })
+        Screen.NewsDetail -> {
+            val story = newsStory
+            if (story == null) LaunchedEffect(Unit) { screen = Screen.News }
+            else NewsDetailScreen(
+                story = story,
+                summary = summaryText,
+                summaryBusy = summaryBusy,
+                summaryStatus = summaryStatus,
+                summaryError = summaryError,
+                onBack = { screen = Screen.News },
+                onListen = { listenToSummary(story) },
+                onOpenBrowser = {
+                    if (story.link.isNotBlank())
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(story.link)))
+                },
+                onShare = { shareStory(story) })
+        }
         Screen.History -> HistoryScreen(settings, historyRefresh,
             onBack = { screen = Screen.Home },
             onOpen = { loadHistoryEntry(it) },
@@ -604,7 +709,10 @@ fun App(initialAction: String = "", onThemeChange: (String) -> Unit = {}) {
             },
             onNext = { nextChunk() }, onPrev = { prevChunk() },
             onPlayChunk = { playChunk(it) }, onRetryChunk = { retryChunk(it) },
-            onOpenSettings = { screen = Screen.Settings },
+            onOpenSettings = { settingsInitialPage = "root"; screen = Screen.Settings },
+            onOpenNews = { screen = Screen.News },
+            updateVersion = availableUpdate?.versionName ?: "",
+            onOpenUpdates = { settingsInitialPage = "updates"; screen = Screen.Settings },
             onOpenHistory = { screen = Screen.History },
             onShareText = { shareTranscript() }, onShareAudio = { shareAudio() },
             onSeek = { frac ->
@@ -653,6 +761,7 @@ fun HomeScreen(
     onGenerate: () -> Unit, onPlayPause: () -> Unit, onNext: () -> Unit, onPrev: () -> Unit,
     onPlayChunk: (Int) -> Unit, onRetryChunk: (Int) -> Unit,
     onOpenSettings: () -> Unit, onOpenHistory: () -> Unit,
+    onOpenNews: () -> Unit, updateVersion: String, onOpenUpdates: () -> Unit,
     onShareText: () -> Unit, onShareAudio: () -> Unit, onSeek: (Float) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -731,6 +840,40 @@ fun HomeScreen(
                         label = { Text(p.name) },
                         modifier = Modifier.heightIn(min = 48.dp)
                             .semantics { contentDescription = "فعّل ملف ${p.name}" })
+                }
+            }
+        }
+        // ---- Latest news + update banner ----
+        item {
+            if (updateVersion.isNotBlank()) {
+                Card(Modifier.fillMaxWidth().clickable(onClick = onOpenUpdates),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.SystemUpdate, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("تحديث متوفر: $updateVersion",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            Text("دوس عشان تنزّل وتثبّت الإصدار الجديد",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        }
+                    }
+                }
+            }
+            OutlinedButton(onClick = onOpenNews,
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+                shape = MaterialTheme.shapes.large) {
+                Icon(Icons.Filled.Newspaper, contentDescription = null, Modifier.size(24.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
+                    Text("أحدث الأخبار", style = MaterialTheme.typography.titleMedium)
+                    Text("اقرا أي خبر أو اسمع ملخصه لوحده",
+                        style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -1184,291 +1327,6 @@ fun HistoryScreen(settings: Settings, refreshKey: Int, onBack: () -> Unit,
                 }
             }
             item { Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars)) }
-        }
-    }
-}
-
-// ================= Settings =================
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SettingsScreen(settings: Settings, onThemeChange: (String) -> Unit, onBack: () -> Unit,
-                   onOpenOnboarding: () -> Unit, onPreviewVoice: (String) -> Unit) {
-    val ctx = LocalContext.current
-    var refresh by remember { mutableIntStateOf(0) }
-    fun bump() { refresh++ }
-    @Suppress("UNUSED_EXPRESSION") refresh
-    BackHandler { onBack() }
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("الإعدادات") }, navigationIcon = {
-            IconButton(onClick = onBack, Modifier.size(52.dp)
-                .semantics { contentDescription = "رجوع لشاشة النشرة" }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-            }
-        })
-    }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
-
-            item {
-                SettingsSection(Icons.Filled.Person, "الملفات الشخصية (Profiles)") {
-                    Profiles.all(settings).forEach { p ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                            .clickable { Profiles.apply(settings, p); bump() },
-                            verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = settings.activeProfile == p.id,
-                                onClick = { Profiles.apply(settings, p); bump() },
-                                modifier = Modifier.semantics {
-                                    contentDescription = "فعّل ملف ${p.name}" })
-                            Column(Modifier.weight(1f)) {
-                                Text(p.name, style = MaterialTheme.typography.titleMedium)
-                                Text("${p.storyCount} خبر • ${if (p.dialect == "egyptian") "عامية" else "فصحى"} • ${p.sources.size} مصدر",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (p.custom) IconButton(onClick = {
-                                Profiles.deleteCustom(settings, p.id); bump()
-                            }, Modifier.size(52.dp)
-                                .semantics { contentDescription = "امسح ملف ${p.name}" }) {
-                                Icon(Icons.Filled.Delete, contentDescription = null)
-                            }
-                        }
-                    }
-                    var newName by remember { mutableStateOf("") }
-                    OutlinedTextField(newName, { newName = it },
-                        label = { Text("اسم ملف جديد من إعداداتي الحالية") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Button(onClick = {
-                        if (newName.isNotBlank()) { Profiles.saveCustom(settings, newName.trim()); newName = ""; bump() }
-                    }, enabled = newName.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Spacer(Modifier.width(6.dp)); Text("احفظ الإعدادات الحالية كملف")
-                    }
-                }
-            }
-            item {
-                SettingsSection(Icons.Filled.Palette, "المظهر") {
-                    ChoiceRow("المظهر (Dark mode)", listOf(
-                        "system" to "حسب النظام", "light" to "فاتح", "dark" to "غامق"),
-                        settings.themeMode) { settings.themeMode = it; onThemeChange(it); bump() }
-                    Text("على أندرويد 12 أو أحدث، الألوان بتتاخد من ألوان جهازك (Material You)، وهوية صوت مصر الخضراء والدهبية باينة في الشاشة الرئيسية.",
-                        style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = onOpenOnboarding,
-                        Modifier.fillMaxWidth().height(52.dp)
-                            .semantics { contentDescription = "شغّل معالج الإعداد من الأول" }) {
-                        Icon(Icons.Filled.Replay, contentDescription = null)
-                        Spacer(Modifier.width(6.dp)); Text("شغّل معالج الإعداد تاني")
-                    }
-                }
-            }
-            item {
-                SettingsSection(Icons.Filled.Key, "مفتاح Gemini API") {
-                    val keyState = rememberTextFieldState(settings.apiKey)
-                    OutlinedSecureTextField(keyState,
-                        label = { Text("مفتاح Gemini API (Google AI Studio)") },
-                        modifier = Modifier.fillMaxWidth())
-                    Text(if (settings.secureAvailable)
-                        "المفتاح بيتحفظ مشفّر على الجهاز (Android Keystore) ومبيتبعتش غير لـ Google."
-                    else "⚠ التخزين المشفّر مش متاح على الجهاز ده، المفتاح مش هيتحفظ.")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { settings.apiKey = keyState.text.toString(); bump() },
-                            Modifier.weight(1f).height(52.dp)) { Text("احفظ المفتاح") }
-                        OutlinedButton(onClick = {
-                            ctx.startActivity(Intent(Intent.ACTION_VIEW,
-                                Uri.parse("https://aistudio.google.com/apikey")))
-                        }, Modifier.weight(1f).height(52.dp)
-                            .semantics { contentDescription = "افتح Google AI Studio عشان تعمل مفتاح مجاني" }) {
-                            Text("اعمل مفتاح مجاني")
-                        }
-                    }
-                }
-            }
-            item {
-                SettingsSection(Icons.Filled.RecordVoiceOver, "الصوت والنماذج") {
-                    ChoiceRow("نموذج التلخيص", listOf(
-                        "gemini-3.1-flash-lite" to "الأرخص Flash-Lite",
-                        "gemini-3.8-flash" to "أحدث Flash"), settings.summarizerModel) {
-                        settings.summarizerModel = it; bump()
-                    }
-                    var sumCustom by remember { mutableStateOf("") }
-                    OutlinedTextField(sumCustom, { sumCustom = it },
-                        label = { Text("أو اسم نموذج تلخيص يدوي") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    if (sumCustom.isNotBlank())
-                        Button(onClick = { settings.summarizerModel = sumCustom.trim(); bump() },
-                            Modifier.fillMaxWidth().height(52.dp)) { Text("استخدم النموذج ده: $sumCustom") }
-                    ChoiceRow("نموذج الصوت TTS", listOf(
-                        "gemini-3.8-flash-lite-tts" to "Flash-Lite TTS (أرخص)",
-                        "gemini-3.8-flash-tts" to "Flash TTS (أجود)"), settings.ttsModel) {
-                        settings.ttsModel = it; bump()
-                    }
-                    var ttsCustom by remember { mutableStateOf("") }
-                    OutlinedTextField(ttsCustom, { ttsCustom = it },
-                        label = { Text("أو اسم نموذج صوت يدوي") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    if (ttsCustom.isNotBlank())
-                        Button(onClick = { settings.ttsModel = ttsCustom.trim(); bump() },
-                            Modifier.fillMaxWidth().height(52.dp)) { Text("استخدم نموذج الصوت ده") }
-                    Text("الصوت (Voice): ${settings.voice}", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { onPreviewVoice(settings.voice) },
-                            Modifier.weight(1f).height(56.dp)
-                                .semantics { contentDescription = "اسمع معاينة صوت ${settings.voice}" }) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(6.dp)); Text("اسمع معاينة")
-                        }
-                    }
-                    var voiceOpen by remember { mutableStateOf(false) }
-                    OutlinedButton(onClick = { voiceOpen = true },
-                        Modifier.fillMaxWidth().height(56.dp)
-                            .semantics { contentDescription = "اختر صوت القارئ من ${Sources.voices.size} صوت" }) {
-                        Text("اختر صوت من ${Sources.voices.size} صوت")
-                    }
-                    if (voiceOpen) {
-                        AlertDialog(onDismissRequest = { voiceOpen = false }, title = { Text("اختر الصوت") },
-                            text = {
-                                LazyColumn(Modifier.height(460.dp)) {
-                                    itemsIndexed(Sources.voices) { _, v ->
-                                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                                            verticalAlignment = Alignment.CenterVertically) {
-                                            TextButton(onClick = {
-                                                settings.voice = v; voiceOpen = false; bump()
-                                            }, Modifier.weight(1f).heightIn(min = 56.dp)) {
-                                                Text(if (v == settings.voice) "✓ $v" else v)
-                                            }
-                                            IconButton(onClick = { onPreviewVoice(v) },
-                                                Modifier.size(52.dp)
-                                                    .semantics { contentDescription = "اسمع معاينة صوت $v" }) {
-                                                Icon(Icons.Filled.PlayCircle, contentDescription = null)
-                                            }
-                                        }
-                                    }
-                                }
-                            }, confirmButton = {
-                                TextButton(onClick = { voiceOpen = false }) { Text("إغلاق") }
-                            })
-                    }
-                    var style by remember { mutableStateOf(settings.style) }
-                    OutlinedTextField(style, { style = it },
-                        label = { Text("أسلوب القراءة (Style) — توجيه للصوت ومبيتقراش بصوت عالي") },
-                        modifier = Modifier.fillMaxWidth())
-                    Button(onClick = { settings.style = style; bump() },
-                        Modifier.fillMaxWidth().height(52.dp)) { Text("احفظ الأسلوب") }
-                    ChoiceRow("سرعة التشغيل", listOf(
-                        "0.75" to "0.75x", "1.0" to "1x", "1.25" to "1.25x", "1.5" to "1.5x"),
-                        settings.speed.toString()) { settings.speed = it.toFloat(); bump() }
-                }
-            }
-            item {
-                SettingsSection(Icons.Filled.Newspaper, "النشرة") {
-                    ChoiceRow("اللهجة", listOf("egyptian" to "عامية مصرية", "msa" to "فصحى"),
-                        settings.dialect) { settings.dialect = it; bump() }
-                    ChoiceRow("عدد الأخبار", listOf("5" to "5", "10" to "10", "15" to "15", "20" to "20"),
-                        settings.storyCount.toString()) { settings.storyCount = it.toInt(); bump() }
-                    var tone by remember { mutableStateOf(settings.tone) }
-                    OutlinedTextField(tone, { tone = it },
-                        label = { Text("نبرة النشرة (Tone)") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Button(onClick = { settings.tone = tone; bump() },
-                        Modifier.fillMaxWidth().height(52.dp)) { Text("احفظ النبرة") }
-                    SwitchRow("اقرأ تفاصيل الخبر من صفحته (تلخيص أغنى)", settings.extractArticles) {
-                        settings.extractArticles = it; bump()
-                    }
-                    var follow by remember { mutableStateOf(settings.followKeywords) }
-                    OutlinedTextField(follow, { follow = it },
-                        label = { Text("كلمات أتابعها (افصل بفاصلة) — بتطلع فوق") },
-                        modifier = Modifier.fillMaxWidth())
-                    var block by remember { mutableStateOf(settings.blockKeywords) }
-                    OutlinedTextField(block, { block = it },
-                        label = { Text("كلمات أحظرها (افصل بفاصلة) — بتتشال") },
-                        modifier = Modifier.fillMaxWidth())
-                    var gov by remember { mutableStateOf(settings.governorate) }
-                    OutlinedTextField(gov, { gov = it },
-                        label = { Text("محافظتي (اختياري) — أخبارها بتطلع فوق") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Button(onClick = {
-                        settings.followKeywords = follow; settings.blockKeywords = block
-                        settings.governorate = gov.trim(); bump()
-                    }, Modifier.fillMaxWidth().height(52.dp)) { Text("احفظ الكلمات والمحافظة") }
-                    ChoiceRow("الاحتفاظ بسجل النشرات", listOf(
-                        "7" to "أسبوع", "14" to "أسبوعين", "30" to "شهر", "90" to "3 شهور"),
-                        settings.retentionDays.toString()) { settings.retentionDays = it.toInt(); bump() }
-                }
-            }
-            item {
-                SettingsSection(Icons.Filled.RssFeed, "المصادر") {
-                    Sources.presets.forEach { src ->
-                        Column {
-                            SwitchRow(src.name, settings.sourceOn(src)) {
-                                settings.setSourceOn(src, it); bump()
-                            }
-                            val health = settings.sourceHealth(src.id)
-                            if (health.isNotBlank()) {
-                                val parts = health.split("|")
-                                val ok = parts.getOrNull(0) == "ok"
-                                val whenMs = parts.getOrNull(1)?.toLongOrNull() ?: 0
-                                val newest = parts.getOrNull(2)?.toLongOrNull() ?: 0
-                                Text(
-                                    if (ok) "✓ شغال — آخر فحص ${fmtTime(whenMs)}" +
-                                        if (newest > 0) "، أحدث خبر ${fmtTime(newest)}" else ""
-                                    else "⚠ آخر محاولة فشلت ${fmtTime(whenMs)}: ${parts.getOrNull(3) ?: ""}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (ok) MaterialTheme.colorScheme.onSurfaceVariant
-                                            else MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
-                                        .semantics { contentDescription = "حالة مصدر ${src.name}" })
-                            }
-                        }
-                    }
-                    var custom by remember { mutableStateOf(settings.customRss) }
-                    OutlinedTextField(custom, { custom = it },
-                        label = { Text("رابط RSS مخصص (اختياري)") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Button(onClick = { settings.customRss = custom; bump() },
-                        Modifier.fillMaxWidth().height(52.dp)) { Text("احفظ المصدر المخصص") }
-                    Text("مصادر زي الأهرام والوطن والقاهرة 24 ملهاش RSS عام شغال دلوقتي (اتفحصت)، فمش موجودة هنا — لو عندك رابط RSS لأي مصدر حطه فوق وهيشتغل.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            item {
-                SettingsSection(Icons.Filled.Notifications, "التنبيه اليومي") {
-                    SwitchRow("تنبيه يومي بالنشرة", settings.dailyEnabled) {
-                        settings.dailyEnabled = it; Scheduler.schedule(ctx, settings); bump()
-                    }
-                    ChoiceRow("الساعة",
-                        (5..12).map { it.toString() to "$it صباحًا" } +
-                            listOf("18" to "6 مساءً", "21" to "9 مساءً"),
-                        settings.notifyHour.toString()) {
-                        settings.notifyHour = it.toInt(); Scheduler.schedule(ctx, settings); bump()
-                    }
-                    ChoiceRow("الدقيقة", listOf("0" to ":00", "15" to ":15", "30" to ":30", "45" to ":45"),
-                        settings.notifyMinute.toString()) {
-                        settings.notifyMinute = it.toInt(); Scheduler.schedule(ctx, settings); bump()
-                    }
-                    Text("التنبيه فيه أزرار: اسمع، بعد ساعة، تخطي النهارده. وبييجي حوالين الميعاد (أندرويد مبيضمنش الدقيقة بالظبط). لو اتأخر على شاومي/سامسونج، اسمح للتطبيق بالنشاط في الخلفية من إعدادات البطارية.",
-                        style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            item {
-                SettingsSection(Icons.Filled.Payments, "الاستخدام والتكلفة التقديرية") {
-                    Text("نشرات اتعملت: ${settings.usageBriefings}")
-                    Text("توكنز تلخيص (تقديري): دخل ${settings.usageInputTokens} • خرج ${settings.usageOutputTokens}")
-                    Text("صوت اتولّد (تقديري): حوالي ${settings.usageAudioSeconds / 60} دقيقة")
-                    if (settings.lastUsageNote.isNotBlank()) Text(settings.lastUsageNote)
-                    Text("دي تقديرات تقريبية عشان تبقى عارف استهلاكك؛ الفوترة الفعلية على حسابك في Google AI Studio، والنماذج الافتراضية هي الأرخص.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            item {
-                Text("صوت مصر Sawt Masr — الإصدار 1.0.0\nأخبار مصر اليومية بصوت Gemini، بمفتاحك الشخصي. المفتاح مبيخرجش من جهازك غير لـ Google.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
-            }
         }
     }
 }

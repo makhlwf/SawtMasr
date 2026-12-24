@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.SharedPreferencesMigration
@@ -203,6 +204,12 @@ class Settings(private val context: Context) {
     var usageOutputTokens: Int get() = i("usageOutTok", 0); set(v) = putI("usageOutTok", v)
     var usageAudioSeconds: Int get() = i("usageAudioSec", 0); set(v) = putI("usageAudioSec", v)
     var lastUsageNote: String get() = s("lastUsage", ""); set(v) = put("lastUsage", v)
+    var autoUpdate: Boolean get() = b("autoUpdate", true); set(v) = putB("autoUpdate", v)
+    var lastUpdateCheck: Long
+        get() = (map["lastUpdateCheck"] as? Number)?.toLong() ?: 0L
+        set(v) { map["lastUpdateCheck"] = v
+            scope.launch { context.settingsDataStore.edit { it[longPreferencesKey("lastUpdateCheck")] = v } } }
+    var lastNotifiedUpdate: Int get() = i("lastNotifiedUpdate", 0); set(v) = putI("lastNotifiedUpdate", v)
     fun sourceHealth(id: String): String = s("health_$id", "")
     fun setSourceHealth(id: String, v: String) = put("health_$id", v)
     fun sourceOn(src: FeedSource) = b("src_${src.id}", src.defaultOn)

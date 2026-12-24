@@ -10,6 +10,12 @@ plugins {
 //   SAWT_STORE_FILE  SAWT_STORE_PASSWORD  SAWT_KEY_ALIAS  SAWT_KEY_PASSWORD
 // A plain clone, a pull request and CI build fine without them: release builds
 // are then unsigned and debug builds use the standard debug key.
+// Version comes from the release tag in CI (-PversionName / -PversionCode) and
+// falls back to these defaults for a plain clone. versionCode must always go up
+// for the in-app self-update to accept a new build.
+val sawtVersionName: String = providers.gradleProperty("versionName").orNull ?: "1.1.0"
+val sawtVersionCode: Int = (providers.gradleProperty("versionCode").orNull ?: "10100").toInt()
+
 val sawtStorePath: String? = providers.gradleProperty("SAWT_STORE_FILE").orNull
     ?: System.getenv("SAWT_STORE_FILE")
 val sawtStoreFile = sawtStorePath?.let { rootProject.file(it) }?.takeIf { it.isFile }
@@ -32,8 +38,8 @@ android {
         applicationId = "com.sawtmasr.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.0.0"
+        versionCode = sawtVersionCode
+        versionName = sawtVersionName
         vectorDrawables.useSupportLibrary = true
         // App UI is Arabic (with a little English); drop other library locales.
         resourceConfigurations += listOf("ar", "en")

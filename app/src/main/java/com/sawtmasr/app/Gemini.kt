@@ -108,6 +108,33 @@ $items
         return parseScript(raw, stories)
     }
 
+    /**
+     * Stage 1 for one story: a short spoken summary the user can play from the
+     * news screen. Same rules as the bulletin writer: facts only, source named,
+     * nothing invented.
+     */
+    fun summarizeStory(apiKey: String, model: String, story: Story, dialect: String): String {
+        val dialectText = if (dialect == "egyptian") "Egyptian Arabic dialect (العامية المصرية)" else "Modern Standard Arabic (الفصحى)"
+        val prompt = """
+You write one spoken news summary for "Sawt Masr", an Egyptian news app.
+Story source: ${story.source}
+Headline: ${story.title}
+Details: ${story.description.ifBlank { "(no extra details)" }}
+
+Rules:
+- Write in $dialectText, as a calm radio presenter speaking to one listener.
+- 2 to 4 short sentences, about 20 to 45 seconds when read aloud.
+- Use ONLY the facts above. Never invent numbers, names, quotes or context.
+- Say the source once, naturally (e.g. "بحسب ${story.source}").
+- Write numbers and dates the way they are pronounced.
+- Return only the spoken text. No headings, no markdown, no notes.
+""".trimIndent()
+        val body = JSONObject().put("contents", JSONArray().put(JSONObject()
+            .put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            .put("generationConfig", JSONObject().put("temperature", 0.35))
+        return firstText(post(model, apiKey, body)).trim()
+    }
+
     fun parseScript(raw: String, stories: List<Story>): List<Chunk> {
         val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         try {
