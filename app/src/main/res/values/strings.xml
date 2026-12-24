@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_channel_name">تشغيل النشرة</string>
+    <string name="shortcut_generate_short">نشرة النهارده</string>
+    <string name="shortcut_generate_long">اعمل نشرة النهارده</string>
+    <string name="shortcut_settings_short">الإعدادات</string>
+    <string name="shortcut_settings_long">إعدادات صوت مصر</string>
+    <string name="widget_description">نشرة صوت مصر اليومية — اعملها واسمعها بضغطة واحدة</string>
+</resources>

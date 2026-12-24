@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="generate"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_mic"
+        android:shortcutShortLabel="@string/shortcut_generate_short"
+        android:shortcutLongLabel="@string/shortcut_generate_long">
+        <intent android:action="com.sawtmasr.action.GENERATE"
+            android:targetPackage="com.sawtmasr.app"
+            android:targetClass="com.sawtmasr.app.MainActivity"/>
+        <categories android:name="android.shortcut.conversation"/>
+    </shortcut>
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_mic"
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
+        <intent android:action="com.sawtmasr.action.SETTINGS"
+            android:targetPackage="com.sawtmasr.app"
+            android:targetClass="com.sawtmasr.app.MainActivity"/>
+    </shortcut>
+</shortcuts>
