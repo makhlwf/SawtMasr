@@ -27,7 +27,7 @@ jobs:
           yes | sdkmanager --licenses > /dev/null
           sdkmanager "platforms;android-37.2" "build-tools;37.0.0" || true
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Build debug and release APKs
         run: ./gradlew --no-daemon --stacktrace assembleDebug assembleRelease
