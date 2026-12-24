@@ -6,10 +6,20 @@ Arabic, and plays it in a Gemini voice. Audio-first, Arabic-first, and built to
 be usable with TalkBack.
 
 Package `com.sawtmasr.app` · minSdk 26 (Android 8.0+) · targetSdk 37 (Android 17)
-· version 1.0.0 (versionCode 3).
+· version 1.1.0 (versionCode 10100).
 
 ## What it does
 
+- **Latest news.** A live list of everything the enabled sources have just
+  published, newest first, refreshed every five minutes while the screen is
+  open and cached so it opens offline. Tap a story to read the article inside
+  the app, hear a Gemini spoken summary of that one story, open the original,
+  or share it. Each row is one TalkBack stop with "اسمع ملخص" and "افتح الخبر"
+  as custom actions.
+- **Self-update.** The app reads `latest.json` from its own latest GitHub
+  Release, downloads the APK, checks its SHA-256, and hands it to the system
+  installer. A daily check notifies you; **الإعدادات → التحديثات** has a manual
+  check and a read-only progress dialog.
 - **Daily briefing.** A WorkManager job runs at the time you pick, fetches the
   last 24 hours of news, removes duplicates across outlets, ranks the stories,
   and sends one notification with **اسمع** / **بعد ساعة** / **تخطي النهارده**.
@@ -56,7 +66,33 @@ Requirements: JDK 21, Android SDK platform 37.2, build-tools 37.0.0.
 Outputs land in `app/build/outputs/apk/`. Point Gradle at your SDK with
 `local.properties` (`sdk.dir=...`) or `ANDROID_HOME`.
 
-### Release signing
+### Release signing and publishing
+
+The signing key is created once with `scripts/keystore.sh`, kept in a password
+vault, and stored in the repository's Actions secrets — never in the tree:
+
+| secret | value |
+| --- | --- |
+| `SAWT_KEYSTORE_BASE64` | `base64 -w0 release.keystore` |
+| `SAWT_STORE_PASSWORD` | the keystore password |
+| `SAWT_KEY_ALIAS` | `sawtmasr` |
+| `SAWT_KEY_PASSWORD` | the same password |
+
+To publish: `scripts/release.sh 1.1.0 "ملاحظات الإصدار"`. It tags the commit and
+pushes the tag; `.github/workflows/release.yml` then builds the signed APK,
+writes `latest.json` (`versionCode`, `versionName`, `apkUrl`, `sha256`, `size`,
+`notes`) and creates the GitHub Release with both files. The app's updater reads
+`https://github.com/makhlwf/SawtMasr/releases/latest/download/latest.json`, so
+every release must bump `versionCode` — the tag decides it (`1.1.0` → `10100`).
+
+`scripts/build.sh 1.1.0` builds and signs locally when the four `SAWT_*`
+environment variables are set.
+
+A build signed with a different key cannot install over an existing one: the
+first 1.1.0 install over an older 1.0.0 needs one uninstall, and after that
+self-update works normally.
+
+### Signing by hand
 
 The repository holds no keystore and no passwords. To sign a release build,
 provide the keystore and its values as Gradle properties in
@@ -77,8 +113,9 @@ refuse to update over an installed copy.
 
 `.github/workflows/build.yml` builds the debug and release APKs on every push to
 `main`, every pull request, and on demand, and uploads them as the `sawtmasr-apks`
-artifact. `.github/workflows/tests.yml` runs the unit tests on pull requests and
-on demand. Dependabot checks Gradle dependencies and Actions weekly.
+artifact. `.github/workflows/release.yml` publishes a signed release from a tag.
+`.github/workflows/tests.yml` runs the unit tests on pull requests and on demand.
+Dependabot checks Gradle dependencies and Actions weekly.
 
 ## News sources
 
