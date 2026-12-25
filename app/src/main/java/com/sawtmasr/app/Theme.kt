@@ -93,9 +93,68 @@ private val AppShapes = Shapes(
     extraLarge = RoundedCornerShape(32.dp)
 )
 
-/** [themeMode]: "system" (default) | "light" | "dark". */
+private fun accentScheme(accent: String, dark: Boolean): androidx.compose.material3.ColorScheme {
+    val (primary, container) = when (accent) {
+        "blue" -> Color(0xFF1D4ED8) to Color(0xFFDBEAFE)
+        "purple" -> Color(0xFF6D28D9) to Color(0xFFEDE9FE)
+        "green" -> Color(0xFF15803D) to Color(0xFFDCFCE7)
+        "amber" -> Color(0xFFB45309) to Color(0xFFFEF3C7)
+        else -> Brand.Teal to Color(0xFFC9EDE4)
+    }
+    val base = if (dark) BrandDark else BrandLight
+    return if (dark) base.copy(primary = container, onPrimary = primary,
+        primaryContainer = primary, onPrimaryContainer = Color.White)
+    else base.copy(primary = primary, onPrimary = Color.White,
+        primaryContainer = container, onPrimaryContainer = primary)
+}
+
+private fun highContrastScheme(dark: Boolean): androidx.compose.material3.ColorScheme =
+    if (dark) darkColorScheme(
+        primary = Color(0xFF7DF9FF), onPrimary = Color.Black,
+        primaryContainer = Color(0xFF00363A), onPrimaryContainer = Color.White,
+        secondary = Color(0xFFFFD54F), onSecondary = Color.Black,
+        background = Color.Black, onBackground = Color.White,
+        surface = Color.Black, onSurface = Color.White,
+        surfaceVariant = Color(0xFF1A1A1A), onSurfaceVariant = Color.White,
+        surfaceContainerLow = Color(0xFF0A0A0A), surfaceContainer = Color(0xFF111111),
+        surfaceContainerHigh = Color(0xFF1A1A1A),
+        outline = Color.White, outlineVariant = Color(0xFFBDBDBD),
+        error = Color(0xFFFF8A80), onError = Color.Black)
+    else lightColorScheme(
+        primary = Color(0xFF003B8F), onPrimary = Color.White,
+        primaryContainer = Color(0xFFD6E4FF), onPrimaryContainer = Color.Black,
+        secondary = Color(0xFF7A4D00), onSecondary = Color.White,
+        background = Color.White, onBackground = Color.Black,
+        surface = Color.White, onSurface = Color.Black,
+        surfaceVariant = Color(0xFFE8E8E8), onSurfaceVariant = Color.Black,
+        surfaceContainerLow = Color(0xFFF2F2F2), surfaceContainer = Color(0xFFE8E8E8),
+        surfaceContainerHigh = Color(0xFFDCDCDC),
+        outline = Color.Black, outlineVariant = Color(0xFF424242),
+        error = Color(0xFFB00020), onError = Color.White)
+
+private fun Typography.boldened(): Typography {
+    fun TextStyle.b() = copy(fontWeight = FontWeight.Bold)
+    return copy(
+        displaySmall = displaySmall.b(), headlineLarge = headlineLarge.b(),
+        headlineMedium = headlineMedium.b(), headlineSmall = headlineSmall.b(),
+        titleLarge = titleLarge.b(), titleMedium = titleMedium.b(),
+        titleSmall = titleSmall.b(), bodyLarge = bodyLarge.b(),
+        bodyMedium = bodyMedium.b(), bodySmall = bodySmall.b(),
+        labelLarge = labelLarge.b(), labelMedium = labelMedium.b(),
+        labelSmall = labelSmall.b())
+}
+
+/**
+ * [themeMode]: "system" (default) | "light" | "dark".
+ * [dynamicColor]: Material You on Android 12+ (user can turn it off).
+ * [accent]: brand accent when dynamic color is off.
+ * [highContrast]: maximum-contrast scheme for low vision (wins over dynamic).
+ * [boldText]: bold type across the app.
+ */
 @Composable
-fun SawtMasrTheme(themeMode: String, content: @Composable () -> Unit) {
+fun SawtMasrTheme(themeMode: String, dynamicColor: Boolean = true,
+                  accent: String = "teal", highContrast: Boolean = false,
+                  boldText: Boolean = false, content: @Composable () -> Unit) {
     val dark = when (themeMode) {
         "dark" -> true
         "light" -> false
@@ -103,10 +162,10 @@ fun SawtMasrTheme(themeMode: String, content: @Composable () -> Unit) {
     }
     val context = LocalContext.current
     val colorScheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+        highContrast -> highContrastScheme(dark)
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> BrandDark
-        else -> BrandLight
+        else -> accentScheme(accent, dark)
     }
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -117,5 +176,7 @@ fun SawtMasrTheme(themeMode: String, content: @Composable () -> Unit) {
             controller.isAppearanceLightNavigationBars = !dark
         }
     }
-    MaterialTheme(colorScheme = colorScheme, typography = AppTypography, shapes = AppShapes, content = content)
+    MaterialTheme(colorScheme = colorScheme,
+        typography = if (boldText) AppTypography.boldened() else AppTypography,
+        shapes = AppShapes, content = content)
 }

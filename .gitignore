@@ -3,12 +3,12 @@
 build/
 app/build/
 local.properties
-keystore.properties
-*.keystore
-*.jks
 *.apk
 *.aab
-*.hprof
+*.keystore
+*.jks
+keystore.properties
 .idea/
 *.iml
+*.hprof
 .DS_Store

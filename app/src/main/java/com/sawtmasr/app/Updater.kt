@@ -101,7 +101,8 @@ object Updater {
         if (out.exists()) out.delete()
         val req = Request.Builder().url(info.apkUrl).header("User-Agent", Net.UA).build()
         Net.client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw ApiException("تحميل التحديث فشل (HTTP ${r.code}).")
+            if (!r.isSuccessful) throw ApiException(tr("تحميل التحديث فشل (HTTP ${r.code}).",
+                "Downloading the update failed (HTTP ${r.code})."))
             val body = r.body
             val total = if (body.contentLength() > 0) body.contentLength() else info.sizeBytes
             var written = 0L
@@ -122,7 +123,8 @@ object Updater {
             val actual = sha256Of(out)
             if (!actual.equals(info.sha256, ignoreCase = true)) {
                 out.delete()
-                throw ApiException("ملف التحديث مش سليم (البصمة مختلفة). اتمسح، جرّب تاني.")
+                throw ApiException(tr("ملف التحديث مش سليم (البصمة مختلفة). اتمسح، جرّب تاني.",
+                    "The update file is not intact (checksum mismatch). It was deleted; try again."))
             }
         }
         return out
@@ -172,19 +174,22 @@ class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
 
     private fun notifyUpdate(info: UpdateInfo) {
         val nm = applicationContext.getSystemService(NotificationManager::class.java) ?: return
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "تحديثات صوت مصر",
+        nm.createNotificationChannel(NotificationChannel(CHANNEL,
+            tr("تحديثات صوت الأخبار", "Sawt Al-Akhbar updates"),
             NotificationManager.IMPORTANCE_DEFAULT).apply {
-            description = "تنبيه لما ينزل إصدار جديد من صوت مصر"
+            description = tr("تنبيه لما ينزل إصدار جديد من صوت الأخبار",
+                "An alert when a new Sawt Al-Akhbar release is out")
         })
         val intent = PendingIntent.getActivity(applicationContext, 21,
             Intent(applicationContext, MainActivity::class.java)
                 .setAction("com.sawtmasr.action.UPDATES")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val text = "إصدار ${info.versionName} نزل. دوس عشان تحدّث صوت مصر."
+        val text = tr("إصدار ${info.versionName} نزل. دوس عشان تحدّث صوت الأخبار.",
+            "Version ${info.versionName} is out. Tap to update Sawt Al-Akhbar.")
         val n = NotificationCompat.Builder(applicationContext, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_mic)
-            .setContentTitle("تحديث صوت مصر")
+            .setContentTitle(tr("تحديث صوت الأخبار", "Sawt Al-Akhbar update"))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)

@@ -17,7 +17,7 @@ class ApiException(message: String) : Exception(message)
 object Net {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).build()
-    const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36 SawtMasr/1.0"
+    const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36 SawtAkhbar/2.0"
 
     fun getText(url: String): String {
         val req = Request.Builder().url(url).header("User-Agent", UA)
@@ -60,11 +60,16 @@ object Gemini {
             if (!r.isSuccessful) {
                 val msg = try { JSONObject(text).getJSONObject("error").optString("message") } catch (e: Exception) { "" }
                 throw ApiException(when (r.code) {
-                    400 -> "Gemini رفض الطلب (400). ${msg.take(200)}"
-                    401, 403 -> "مفتاح الـ API اترفض (${r.code}). اتأكد إن المفتاح صح من الإعدادات. ${msg.take(160)}"
-                    404 -> "النموذج '$model' مش موجود (404). اختر نموذج تاني من الإعدادات."
-                    429 -> "وصلت لحد استخدام Gemini (429). استنى شوية وحاول تاني، أو استخدم نموذج أرخص."
-                    else -> "خطأ من Gemini (${r.code}). ${msg.take(200)}"
+                    400 -> tr("Gemini رفض الطلب (400). ${msg.take(200)}",
+                        "Gemini rejected the request (400). ${msg.take(200)}")
+                    401, 403 -> tr("مفتاح الـ API اترفض (${r.code}). اتأكد إن المفتاح صح من الإعدادات. ${msg.take(160)}",
+                        "The API key was rejected (${r.code}). Check that the key is correct in Settings. ${msg.take(160)}")
+                    404 -> tr("النموذج '$model' مش موجود (404). اختر نموذج تاني من الإعدادات.",
+                        "The model '$model' was not found (404). Choose another model in Settings.")
+                    429 -> tr("وصلت لحد استخدام Gemini (429). استنى شوية وحاول تاني، أو استخدم نموذج أرخص.",
+                        "You have reached the Gemini usage limit (429). Wait a little and try again, or use a cheaper model.")
+                    else -> tr("خطأ من Gemini (${r.code}). ${msg.take(200)}",
+                        "Error from Gemini (${r.code}). ${msg.take(200)}")
                 })
             }
             return JSONObject(text)
@@ -73,74 +78,55 @@ object Gemini {
 
     private fun firstText(resp: JSONObject): String {
         val parts = resp.optJSONArray("candidates")?.optJSONObject(0)
-            ?.optJSONObject("content")?.optJSONArray("parts") ?: throw ApiException("Gemini returned no content.")
+            ?.optJSONObject("content")?.optJSONArray("parts") ?: throw ApiException(tr("Gemini مرجعش أي محتوى.", "Gemini returned no content."))
         val sb = StringBuilder()
         for (i in 0 until parts.length()) sb.append(parts.optJSONObject(i)?.optString("text") ?: "")
-        if (sb.isBlank()) throw ApiException("Gemini returned an empty script.")
+        if (sb.isBlank()) throw ApiException(tr("Gemini رجع نص فاضي.", "Gemini returned an empty script."))
         return sb.toString()
     }
 
+    /** Raw text completion (shared by the summarizer dispatcher). */
+    fun complete(apiKey: String, model: String, prompt: String): String {
+        val body = JSONObject().put("contents", JSONArray().put(JSONObject()
+            .put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            .put("generationConfig", JSONObject()
+                .put("responseMimeType", "application/json").put("temperature", 0.4))
+        return firstText(post(model, apiKey, body))
+    }
+
+    /** Model list for test-connection / fetch-models (no generation cost). */
+    fun fetchModels(apiKey: String): List<String> {
+        val req = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200")
+            .header("x-goog-api-key", apiKey).build()
+        try {
+            Net.client.newCall(req).execute().use { r ->
+                val text = r.body.string()
+                if (!r.isSuccessful)
+                    throw ApiException(ProviderErrors.http("Gemini", "", r.code, text))
+                val arr = JSONObject(text).optJSONArray("models") ?: JSONArray()
+                return (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.optString("name")
+                        ?.removePrefix("models/")?.takeIf { it.isNotBlank() }
+                }.sorted()
+            }
+        } catch (e: ApiException) { throw e }
+        catch (e: java.io.IOException) {
+            throw ApiException(ProviderErrors.io("Gemini",
+                "https://generativelanguage.googleapis.com", e))
+        }
+    }
+
     /** Stage 1: summarizer LLM -> structured spoken script chunks. */
-    fun summarize(apiKey: String, model: String, stories: List<Story>, dialect: String, tone: String): List<Chunk> {
-        val dialectText = if (dialect == "egyptian") "Egyptian Arabic dialect (العامية المصرية)" else "Modern Standard Arabic (الفصحى)"
-        val items = stories.mapIndexed { idx, s ->
-            "${idx + 1}. [${s.source} | ${s.category}] ${s.title}\n${s.description}"
-        }.joinToString("\n\n")
-        val prompt = """
-You are the script writer for "Sawt Masr", a daily Egyptian news radio briefing.
-Write a spoken bulletin script in $dialectText, tone: $tone.
-Rules:
-- Use ONLY facts present in the items below. Never invent details, numbers, or quotes.
-- Name the source naturally for each story (e.g. "بحسب مصراوي").
-- Write numbers, dates and currency the way they should be pronounced.
-- Short, clear spoken sentences. 2-3 sentences per story.
-- Return ONLY valid JSON, no markdown, in this exact shape:
-{"intro":"...","stories":[{"index":1,"spoken":"..."}],"outro":"..."}
-- "index" must match the item number each spoken story is based on. Include every item exactly once, in the given order.
-
-Items:
-$items
-""".trimIndent()
-        val body = JSONObject().put("contents", JSONArray().put(JSONObject()
-            .put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.4))
-        val raw = firstText(post(model, apiKey, body))
-        return parseScript(raw, stories)
-    }
-
-    /**
-     * Stage 1 for one story: a short spoken summary the user can play from the
-     * news screen. Same rules as the bulletin writer: facts only, source named,
-     * nothing invented.
-     */
-    fun summarizeStory(apiKey: String, model: String, story: Story, dialect: String): String {
-        val dialectText = if (dialect == "egyptian") "Egyptian Arabic dialect (العامية المصرية)" else "Modern Standard Arabic (الفصحى)"
-        val prompt = """
-You write one spoken news summary for "Sawt Masr", an Egyptian news app.
-Story source: ${story.source}
-Headline: ${story.title}
-Details: ${story.description.ifBlank { "(no extra details)" }}
-
-Rules:
-- Write in $dialectText, as a calm radio presenter speaking to one listener.
-- 2 to 4 short sentences, about 20 to 45 seconds when read aloud.
-- Use ONLY the facts above. Never invent numbers, names, quotes or context.
-- Say the source once, naturally (e.g. "بحسب ${story.source}").
-- Write numbers and dates the way they are pronounced.
-- Return only the spoken text. No headings, no markdown, no notes.
-""".trimIndent()
-        val body = JSONObject().put("contents", JSONArray().put(JSONObject()
-            .put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-            .put("generationConfig", JSONObject().put("temperature", 0.35))
-        return firstText(post(model, apiKey, body)).trim()
-    }
+    fun summarize(apiKey: String, model: String, stories: List<Story>, dialect: String, tone: String): List<Chunk> =
+        parseScript(complete(apiKey, model, ScriptPrompts.briefing(stories.map { it.cleaned() }, dialect, tone)), stories.map { it.cleaned() })
 
     fun parseScript(raw: String, stories: List<Story>): List<Chunk> {
         val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         try {
             val o = JSONObject(cleaned)
             val chunks = mutableListOf<Chunk>()
-            o.optString("intro").takeIf { it.isNotBlank() }?.let { chunks.add(Chunk("المقدمة", "صوت مصر", it, "")) }
+            o.optString("intro").takeIf { it.isNotBlank() }?.let { chunks.add(Chunk(tr("المقدمة", "Intro"), tr("صوت الأخبار", "Sawt Al-Akhbar"), FeedParser.cleanText(it), "")) }
             val arr = o.optJSONArray("stories") ?: JSONArray()
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
@@ -148,23 +134,106 @@ Rules:
                 val spoken = item.optString("spoken")
                 if (spoken.isBlank()) continue
                 val st = stories.getOrNull(idx)
-                chunks.add(Chunk(st?.title ?: "خبر ${i + 1}", st?.source ?: "", spoken, st?.link ?: ""))
+                chunks.add(Chunk(st?.title ?: tr("خبر ${i + 1}", "Story ${i + 1}"), st?.source ?: "", FeedParser.cleanText(spoken), st?.link ?: ""))
             }
-            o.optString("outro").takeIf { it.isNotBlank() }?.let { chunks.add(Chunk("الخاتمة", "صوت مصر", it, "")) }
+            o.optString("outro").takeIf { it.isNotBlank() }?.let { chunks.add(Chunk(tr("الخاتمة", "Outro"), tr("صوت الأخبار", "Sawt Al-Akhbar"), FeedParser.cleanText(it), "")) }
             if (chunks.size >= 2) return chunks
         } catch (e: Exception) { /* fall through to plain text */ }
         // Fallback: treat whole reply as one chunk so the user still hears something.
-        return listOf(Chunk("النشرة", "صوت مصر", cleaned, ""))
+        return listOf(Chunk(tr("النشرة", "Briefing"), tr("صوت الأخبار", "Sawt Al-Akhbar"), FeedParser.cleanText(cleaned), ""))
+    }
+
+    /**
+     * Stage 1 for ONE story (latest-news screen): a short spoken summary of a
+     * single item, reusing the same dialect/tone rules as the daily briefing.
+     * [story].description should already carry the best available text
+     * (extracted article body when we have it, else the feed summary).
+     */
+    fun summarizeOne(apiKey: String, model: String, story: Story, dialect: String, tone: String): String =
+        parseOneSummary(complete(apiKey, model, ScriptPrompts.one(story.cleaned(), dialect, tone)), story.cleaned(), dialect)
+
+    /**
+     * Parse a single-story summary reply; fall back to plain text, then to
+     * the feed text. The spoken fallback prefix follows the output
+     * language/dialect, not the UI language. Pure — unit-testable.
+     */
+    fun parseOneSummary(raw: String, story: Story, dialect: String = ""): String {
+        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        try {
+            val spoken = JSONObject(cleaned).optString("spoken").trim()
+            if (spoken.isNotBlank()) return FeedParser.cleanText(spoken)
+        } catch (e: Exception) { /* fall through */ }
+        if (cleaned.isNotBlank() && !cleaned.startsWith("{")) return FeedParser.cleanText(cleaned)
+        val cleanStory = story.cleaned()
+        val body = if (cleanStory.description.isNotBlank()) "${cleanStory.title}. ${cleanStory.description}" else cleanStory.title
+        val prefix = when (dialect) {
+            "english" -> "According to"
+            "french" -> "Selon"
+            "spanish" -> "Según"
+            "german" -> "Laut"
+            "turkish" -> "Kaynak:"
+            "urdu" -> "بمطابق"
+            "hindi" -> "के अनुसार"
+            "indonesian" -> "Menurut"
+            "portuguese" -> "Segundo"
+            else -> "بحسب"
+        }
+        return "$prefix ${cleanStory.source}: $body"
     }
 
     /** Local no-AI script (used when no API key yet, so stories/transcript still work). */
-    fun localScript(stories: List<Story>): List<Chunk> {
-        val chunks = mutableListOf(Chunk("المقدمة", "صوت مصر", "أهلاً بيك في نشرة صوت مصر. دي أهم أخبار النهارده.", ""))
+    fun localScript(stories: List<Story>, dialect: String = "msa",
+                    greeting: String = "", signOff: String = ""): List<Chunk> {
+        // Spoken defaults follow the output language/dialect, not the UI language.
+        val appName = if (dialect in listOf("msa", "egyptian")) "صوت الأخبار" else "Sawt Al-Akhbar"
+        val intro = greeting.ifBlank { when (dialect) {
+            "english" -> "Welcome to Sawt Al-Akhbar. Here are today's top stories."
+            "french" -> "Bienvenue sur Sawt Al-Akhbar. Voici les principaux titres du jour."
+            "spanish" -> "Bienvenido a Sawt Al-Akhbar. Estas son las noticias más importantes de hoy."
+            "german" -> "Willkommen bei Sawt Al-Akhbar. Hier sind die wichtigsten Nachrichten des Tages."
+            "turkish" -> "Sawt Al-Akhbar'a hoş geldiniz. İşte günün öne çıkan haberleri."
+            "urdu" -> "صوت الاخبار میں خوش آمدید۔ یہ آج کی اہم خبریں ہیں۔"
+            "hindi" -> "सौत अल-अख़बार में आपका स्वागत है। ये हैं आज की प्रमुख खबरें।"
+            "indonesian" -> "Selamat datang di Sawt Al-Akhbar. Berikut berita utama hari ini."
+            "portuguese" -> "Bem-vindo ao Sawt Al-Akhbar. Estas são as principais notícias de hoje."
+            else -> "أهلاً بيك في صوت الأخبار. دي أهم أخبار النهارده."
+        } }
+        val outro = signOff.ifBlank { when (dialect) {
+            "english" -> "That was today's briefing from Sawt Al-Akhbar. Have a good day."
+            "french" -> "C'était le bulletin du jour de Sawt Al-Akhbar. Bonne journée."
+            "spanish" -> "Ese fue el boletín de hoy de Sawt Al-Akhbar. Que tenga un buen día."
+            "german" -> "Das war die heutige Sendung von Sawt Al-Akhbar. Einen schönen Tag."
+            "turkish" -> "Sawt Al-Akhbar'dan bugünün bülteni bu kadardı. İyi günler."
+            "urdu" -> "یہ تھی آج کی نشریات صوت الاخبار سے۔ آپ کا دن اچھا گزرے۔"
+            "hindi" -> "यह था सौत अल-अख़बार का आज का बुलेटिन। आपका दिन शुभ हो।"
+            "indonesian" -> "Itulah buletin hari ini dari Sawt Al-Akhbar. Semoga hari Anda menyenangkan."
+            "portuguese" -> "Esse foi o boletim de hoje do Sawt Al-Akhbar. Tenha um bom dia."
+            else -> "دي كانت نشرة النهارده من صوت الأخبار. يومك سعيد."
+        } }
+        val introTitle = when (dialect) {
+            "english" -> "Intro"; "french" -> "Introduction"; "spanish" -> "Introducción"
+            "german" -> "Einleitung"; "turkish" -> "Giriş"; "urdu" -> "تعارف"
+            "hindi" -> "परिचय"; "indonesian" -> "Pembuka"; "portuguese" -> "Introdução"
+            else -> "المقدمة"
+        }
+        val outroTitle = when (dialect) {
+            "english" -> "Outro"; "french" -> "Conclusion"; "spanish" -> "Cierre"
+            "german" -> "Schluss"; "turkish" -> "Kapanış"; "urdu" -> "اختتام"
+            "hindi" -> "समापन"; "indonesian" -> "Penutup"; "portuguese" -> "Encerramento"
+            else -> "الخاتمة"
+        }
+        val chunks = mutableListOf(Chunk(introTitle, appName, intro, ""))
         for (s in stories) {
             val body = if (s.description.isNotBlank()) "${s.title}. ${s.description}" else s.title
-            chunks.add(Chunk(s.title, s.source, "بحسب ${s.source}: $body", s.link))
+            val prefix = when (dialect) {
+                "english" -> "According to"; "french" -> "Selon"; "spanish" -> "Según"
+                "german" -> "Laut"; "turkish" -> "Kaynak:"; "urdu" -> "بمطابق"
+                "hindi" -> "के अनुसार"; "indonesian" -> "Menurut"; "portuguese" -> "Segundo"
+                else -> "بحسب"
+            }
+            chunks.add(Chunk(s.title, s.source, "$prefix ${s.source}: $body", s.link))
         }
-        chunks.add(Chunk("الخاتمة", "صوت مصر", "دي كانت نشرة النهارده من صوت مصر. يومك سعيد.", ""))
+        chunks.add(Chunk(outroTitle, appName, outro, ""))
         return chunks
     }
 
@@ -205,7 +274,7 @@ Rules:
     fun synthesize(apiKey: String, model: String, voice: String, style: String, text: String): ByteArray {
         val resp = post(model, apiKey, buildTtsRequest(model, voice, style, text))
         val parts = resp.optJSONArray("candidates")?.optJSONObject(0)
-            ?.optJSONObject("content")?.optJSONArray("parts") ?: throw ApiException("TTS returned no audio.")
+            ?.optJSONObject("content")?.optJSONArray("parts") ?: throw ApiException(tr("خدمة الصوت مرجعتش أي صوت.", "TTS returned no audio."))
         for (i in 0 until parts.length()) {
             val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
             val data = inline.optString("data"); if (data.isBlank()) continue
@@ -213,7 +282,8 @@ Rules:
             val bytes = Base64.decode(data, Base64.DEFAULT)
             return if (mime.contains("L16") || mime.contains("pcm", true) || mime.isBlank()) pcmToWav(bytes, sampleRate(mime)) else bytes
         }
-        throw ApiException("TTS returned no audio data. Try another voice or TTS model.")
+        throw ApiException(tr("خدمة الصوت مرجعتش بيانات صوت. جرّب صوت أو نموذج صوت تاني.",
+            "TTS returned no audio data. Try another voice or TTS model."))
     }
 
     private fun sampleRate(mime: String): Int =

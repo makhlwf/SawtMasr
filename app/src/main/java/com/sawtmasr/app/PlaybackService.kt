@@ -41,6 +41,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // Service may start without MainActivity having set the UI language.
+        UiLang.current = UiLang.resolve(Settings(this).uiLanguage)
         val exo = ExoPlayer.Builder(this)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -65,11 +67,11 @@ class PlaybackService : MediaSessionService() {
                         .build()
                     val buttons = listOf(
                         CommandButton.Builder(CommandButton.ICON_PREVIOUS)
-                            .setDisplayName("الخبر اللي قبله")
+                            .setDisplayName(tr("الخبر اللي قبله", "Previous story"))
                             .setSessionCommand(SessionCommand(CMD_PREV_CHUNK, Bundle.EMPTY))
                             .build(),
                         CommandButton.Builder(CommandButton.ICON_NEXT)
-                            .setDisplayName("الخبر اللي بعده")
+                            .setDisplayName(tr("الخبر اللي بعده", "Next story"))
                             .setSessionCommand(SessionCommand(CMD_NEXT_CHUNK, Bundle.EMPTY))
                             .build()
                     )
@@ -123,8 +125,8 @@ fun chunkMediaItem(file: File, chunk: Chunk, index: Int = -1): MediaItem =
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(chunk.title)
-                .setArtist(chunk.source.ifBlank { "صوت مصر" })
-                .setAlbumTitle("نشرة صوت مصر")
+                .setArtist(chunk.source.ifBlank { tr("صوت الأخبار", "Sawt Al-Akhbar") })
+                .setAlbumTitle(tr("نشرة صوت الأخبار", "Sawt Al-Akhbar briefing"))
                 .build()
         )
         .build()
