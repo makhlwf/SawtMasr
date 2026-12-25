@@ -25,10 +25,17 @@ import java.util.concurrent.TimeUnit
 class DailyWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val settings = Settings(applicationContext)
+        settings.migrateCatalog202()
+        // Background run: MainActivity may never have set the UI language.
+        UiLang.current = UiLang.resolve(settings.uiLanguage)
+        // Respect chosen weekdays (empty = every day).
+        val today = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+        if (settings.scheduleDays.isNotEmpty() && today !in settings.scheduleDays)
+            return@withContext Result.success()
         var count = 0; var ok = 0
-        for (src in Sources.presets.filter { settings.sourceOn(it) }) {
+        for (src in NewsFeeds.enabledFeeds(settings)) {
             try {
-                val stories = FeedParser.parse(Net.getText(src.url), src.name, src.category)
+                val stories = FeedParser.parse(Net.getText(src.url), src.displayName, src.displayCategory)
                 count += stories.size; ok++
                 val newest = stories.maxOfOrNull { it.publishedAt } ?: 0
                 settings.setSourceHealth(src.id, "ok|${System.currentTimeMillis()}|$newest|${stories.size}")
@@ -42,8 +49,10 @@ class DailyWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
 
     private fun notify(ctx: Context, count: Int, okSources: Int) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "النشرة اليومية", NotificationManager.IMPORTANCE_DEFAULT).apply {
-            description = "تنبيه يومي لما نشرة صوت مصر تجهز"
+        nm.createNotificationChannel(NotificationChannel(CHANNEL,
+            tr("النشرة اليومية", "Daily briefing"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = tr("تنبيه يومي لما نشرة صوت الأخبار تجهز",
+                "A daily alert when your Sawt Al-Akhbar briefing is ready")
         })
         fun activityIntent(action: String, code: Int) = PendingIntent.getActivity(ctx, code,
             Intent(ctx, MainActivity::class.java).setAction(action)
@@ -53,18 +62,21 @@ class DailyWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             Intent(ctx, NotificationActionReceiver::class.java).setAction(action),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val listen = activityIntent("com.sawtmasr.action.GENERATE", 0)
-        val text = if (okSources > 0) "نشرة النهارده جاهزة — $count خبر من $okSources مصدر. دوس واسمع."
-                   else "نشرة النهارده جاهزة. دوس واسمع."
+        val text = if (okSources > 0) tr(
+                "نشرة النهارده جاهزة — $count خبر من $okSources مصدر. دوس واسمع.",
+                "Today's briefing is ready — $count stories from $okSources sources. Tap and listen.")
+                   else tr("نشرة النهارده جاهزة. دوس واسمع.",
+                "Today's briefing is ready. Tap and listen.")
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_mic)
-            .setContentTitle("صوت مصر — نشرة النهارده")
+            .setContentTitle(tr("صوت الأخبار — نشرة النهارده", "Sawt Al-Akhbar — today's briefing"))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setContentIntent(listen).setAutoCancel(true)
-            .addAction(R.drawable.ic_stat_mic, "🎧 اسمع", listen)
-            .addAction(R.drawable.ic_stat_mic, "⏰ بعد ساعة", broadcastIntent(ACTION_SNOOZE, 11))
-            .addAction(R.drawable.ic_stat_mic, "تخطي النهارده", broadcastIntent(ACTION_SKIP, 12))
+            .addAction(R.drawable.ic_stat_mic, tr("🎧 اسمع", "🎧 Listen"), listen)
+            .addAction(R.drawable.ic_stat_mic, tr("⏰ بعد ساعة", "⏰ In one hour"), broadcastIntent(ACTION_SNOOZE, 11))
+            .addAction(R.drawable.ic_stat_mic, tr("تخطي النهارده", "Skip today"), broadcastIntent(ACTION_SKIP, 12))
             .build()
         try { nm.notify(NOTIF_ID, n) } catch (e: SecurityException) { /* permission not granted yet */ }
     }
@@ -97,10 +109,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
 object Scheduler {
     fun schedule(ctx: Context, settings: Settings) {
         val wm = WorkManager.getInstance(ctx)
-        if (!settings.dailyEnabled) { wm.cancelUniqueWork("daily_briefing"); return }
+        if (!settings.dailyEnabled) {
+            wm.cancelUniqueWork("daily_briefing")
+            wm.cancelUniqueWork("daily_briefing_2")
+            return
+        }
+        enqueue(wm, "daily_briefing", settings.notifyHour, settings.notifyMinute)
+        if (settings.daily2Enabled)
+            enqueue(wm, "daily_briefing_2", settings.notify2Hour, settings.notify2Minute)
+        else wm.cancelUniqueWork("daily_briefing_2")
+    }
+
+    private fun enqueue(wm: WorkManager, name: String, hour: Int, minute: Int) {
         val now = Calendar.getInstance()
         val next = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, settings.notifyHour); set(Calendar.MINUTE, settings.notifyMinute)
+            set(Calendar.HOUR_OF_DAY, hour); set(Calendar.MINUTE, minute)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
             if (before(now)) add(Calendar.DAY_OF_YEAR, 1)
         }
@@ -111,8 +134,8 @@ object Scheduler {
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
-            .addTag("daily_briefing")
+            .addTag(name)
             .build()
-        wm.enqueueUniquePeriodicWork("daily_briefing", ExistingPeriodicWorkPolicy.UPDATE, req)
+        wm.enqueueUniquePeriodicWork(name, ExistingPeriodicWorkPolicy.UPDATE, req)
     }
 }

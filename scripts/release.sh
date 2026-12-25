@@ -2,13 +2,13 @@
 # Publishes a release: tags the current commit and pushes the tag, which starts
 # .github/workflows/release.yml (signed APK + latest.json + GitHub Release).
 #
-#   scripts/release.sh 1.1.0 "ملاحظات الإصدار"
+#   scripts/release.sh 2.0.2 "ملاحظات الإصدار"
 #
 # The APK is built and signed in CI, so no keystore is needed on this machine.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${1:?usage: scripts/release.sh <version> [notes]}"
-NOTES="${2:-إصدار $VERSION من صوت مصر}"
+NOTES="${2:-إصدار $VERSION من صوت الأخبار}"
 TAG="v$VERSION"
 if [ -n "$(git status --porcelain)" ]; then
   echo "Working tree is dirty. Commit first." >&2; exit 1

@@ -33,14 +33,18 @@ import java.util.Locale
 /** Home-screen widget: today's briefing status + one-tap Generate/Listen. */
 class BriefingWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        // Widget process: MainActivity may never have set the UI language.
+        UiLang.current = UiLang.resolve(Settings(context).uiLanguage)
         val history = HistoryStore.load(context)
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val todays = history.firstOrNull {
             SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(it.createdAt)) == today
         }
-        val status = if (todays != null)
-            "نشرة النهارده جاهزة — ${todays.storyCount} خبر. دوس واسمع 🎧"
-        else "لسه معملناش نشرة النهارده. دوس واعملها 🎙"
+        val status = if (todays != null) tr(
+            "نشرة النهارده جاهزة — ${todays.storyCount} خبر. دوس واسمع 🎧",
+            "Today's briefing is ready — ${todays.storyCount} stories. Tap and listen 🎧")
+        else tr("لسه معملناش نشرة النهارده. دوس واعملها 🎙",
+            "No briefing yet today. Tap to make it 🎙")
         provideContent {
             androidx.glance.GlanceTheme(colors = ColorProviders(
                 light = androidx.compose.material3.lightColorScheme(),
@@ -64,7 +68,7 @@ class BriefingWidget : GlanceAppWidget() {
             contentAlignment = Alignment.CenterStart
         ) {
             Column {
-                Text("🎙 صوت مصر", style = TextStyle(
+                Text(tr("🎙 صوت الأخبار", "🎙 Sawt Al-Akhbar"), style = TextStyle(
                     color = ColorProvider(Brand.Amber), fontSize = 20.sp, fontWeight = FontWeight.Bold))
                 Spacer(GlanceModifier.height(6.dp))
                 Text(status, style = TextStyle(

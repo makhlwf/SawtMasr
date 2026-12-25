@@ -53,7 +53,7 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "apk=SawtMasr-$VERSION.apk" >> "$GITHUB_OUTPUT"
+          echo "apk=SawtAkhbar-$VERSION.apk" >> "$GITHUB_OUTPUT"
 
       - name: Restore the release keystore
         env:
@@ -92,7 +92,7 @@ jobs:
           SIZE=$(stat -c %s "$APK")
           URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$APK"
           NOTES=$(git tag -l --format='%(contents)' "$TAG" | head -c 900)
-          [ -z "$NOTES" ] && NOTES="إصدار $VERSION من صوت مصر"
+          [ -z "$NOTES" ] && NOTES="إصدار $VERSION من صوت الأخبار"
           python3 - "$APK" "$SHA" "$SIZE" "$URL" "$NOTES" <<'PY'
           import json, os, sys
           apk, sha, size, url, notes = sys.argv[1:6]
@@ -123,6 +123,6 @@ jobs:
             gh release upload "$TAG" "$APK" latest.json --clobber
           else
             gh release create "$TAG" "$APK" latest.json \
-              --title "صوت مصر $VERSION" \
+              --title "صوت الأخبار $VERSION" \
               --notes "$NOTES"
           fi

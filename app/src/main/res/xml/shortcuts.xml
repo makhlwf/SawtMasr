@@ -12,6 +12,16 @@
         <categories android:name="android.shortcut.conversation"/>
     </shortcut>
     <shortcut
+        android:shortcutId="latest"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_mic"
+        android:shortcutShortLabel="@string/shortcut_latest_short"
+        android:shortcutLongLabel="@string/shortcut_latest_long">
+        <intent android:action="com.sawtmasr.action.LATEST"
+            android:targetPackage="com.sawtmasr.app"
+            android:targetClass="com.sawtmasr.app.MainActivity"/>
+    </shortcut>
+    <shortcut
         android:shortcutId="settings"
         android:enabled="true"
         android:icon="@drawable/ic_stat_mic"

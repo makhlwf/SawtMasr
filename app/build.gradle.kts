@@ -12,9 +12,10 @@ plugins {
 // are then unsigned and debug builds use the standard debug key.
 // Version comes from the release tag in CI (-PversionName / -PversionCode) and
 // falls back to these defaults for a plain clone. versionCode must always go up
-// for the in-app self-update to accept a new build.
-val sawtVersionName: String = providers.gradleProperty("versionName").orNull ?: "1.1.0"
-val sawtVersionCode: Int = (providers.gradleProperty("versionCode").orNull ?: "10100").toInt()
+// for the in-app self-update to accept a new build: 2.0.2 -> 20002, which is
+// above the 1.1.0 build (10100) already installed on people's phones.
+val sawtVersionName: String = providers.gradleProperty("versionName").orNull ?: "2.0.2"
+val sawtVersionCode: Int = (providers.gradleProperty("versionCode").orNull ?: "20002").toInt()
 
 val sawtStorePath: String? = providers.gradleProperty("SAWT_STORE_FILE").orNull
     ?: System.getenv("SAWT_STORE_FILE")
@@ -110,4 +111,10 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
     testImplementation(libs.jsoup)
+}
+
+// In the build sandbox, localhost resolves to IPv6 first and the forked
+// unit-test worker cannot connect back to Gradle; force IPv4 for tests.
+tasks.withType<Test>().configureEach {
+    jvmArgs("-Djava.net.preferIPv4Stack=true")
 }

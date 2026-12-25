@@ -4,6 +4,8 @@
     <string name="shortcut_generate_short">نشرة النهارده</string>
     <string name="shortcut_generate_long">اعمل نشرة النهارده</string>
     <string name="shortcut_settings_short">الإعدادات</string>
-    <string name="shortcut_settings_long">إعدادات صوت مصر</string>
-    <string name="widget_description">نشرة صوت مصر اليومية — اعملها واسمعها بضغطة واحدة</string>
+    <string name="shortcut_settings_long">إعدادات صوت الأخبار</string>
+    <string name="shortcut_latest_short">آخر الأخبار</string>
+    <string name="shortcut_latest_long">افتح آخر الأخبار</string>
+    <string name="widget_description">نشرة صوت الأخبار اليومية — اعملها واسمعها بضغطة واحدة</string>
 </resources>

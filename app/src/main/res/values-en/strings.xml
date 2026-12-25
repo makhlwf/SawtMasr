@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_channel_name">Briefing playback</string>
+    <string name="shortcut_generate_short">Today\'s briefing</string>
+    <string name="shortcut_generate_long">Make today\'s briefing</string>
+    <string name="shortcut_settings_short">Settings</string>
+    <string name="shortcut_settings_long">Sawt Al-Akhbar settings</string>
+    <string name="shortcut_latest_short">Latest news</string>
+    <string name="shortcut_latest_long">Open latest news</string>
+    <string name="widget_description">Sawt Al-Akhbar daily briefing — make it and listen in one tap</string>
+</resources>
